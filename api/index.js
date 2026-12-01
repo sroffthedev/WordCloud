@@ -128,6 +128,92 @@ function postToDiscordWebhook(targetUrlString, payload) {
   });
 }
 
+function fetchTextUrl(targetUrl, redirects = 2) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(targetUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7'
+      }
+    }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects > 0) {
+        const nextUrl = new URL(res.headers.location, targetUrl).toString();
+        res.resume();
+        return resolve(fetchTextUrl(nextUrl, redirects - 1));
+      }
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        res.resume();
+        return reject(new Error(`Tenor HTTP ${res.statusCode}`));
+      }
+      let data = '';
+      res.on('data', chunk => { data += chunk; });
+      res.on('end', () => resolve(data));
+    });
+    req.on('error', reject);
+    req.setTimeout(8000, () => {
+      req.destroy(new Error('Timeout lors de la recherche de GIFs'));
+    });
+  });
+}
+
+async function searchTenorGifs(queryText) {
+  const cleaned = String(queryText || '').trim().slice(0, 80);
+  const slug = cleaned
+    .toLowerCase()
+    .replace(/\s+/g, '-')
+    .replace(/[^a-z0-9\u00C0-\u024F-]/gi, '');
+
+  const targetUrl = slug
+    ? `https://tenor.com/search/${encodeURIComponent(slug)}-gifs`
+    : 'https://tenor.com/';
+
+  const html = await fetchTextUrl(targetUrl);
+  const matches = html.match(/https:\/\/media[0-9]*\.tenor\.com\/(?:m\/)?[A-Za-z0-9_-]+\/[^"'\s<>\\]+\.gif/g) || [];
+
+  const byMediaId = new Map();
+  for (const url of matches) {
+    const m = url.match(/https:\/\/media[0-9]*\.tenor\.com\/(?:m\/)?([A-Za-z0-9_-]+)\/([^"'\s<>\\]+)\.gif/);
+    if (!m) continue;
+    const rawId = m[1];
+    const filename = m[2];
+    // Tenor suffixes: AAAAC = standard gif, AAAAM = smaller preview gif, AAAPo = nano gif
+    const baseId = rawId.length > 5 ? rawId.slice(0, -5) : rawId;
+    const suffix = rawId.length > 5 ? rawId.slice(-5) : '';
+
+    if (!byMediaId.has(baseId)) {
+      byMediaId.set(baseId, {
+        id: baseId,
+        title: filename.replace(/-/g, ' '),
+        url: null,
+        previewUrl: null
+      });
+    }
+    const entry = byMediaId.get(baseId);
+    if (suffix === 'AAAAC' && !entry.url) {
+      entry.url = url;
+    } else if (suffix === 'AAAAM' && !entry.previewUrl) {
+      entry.previewUrl = url;
+    } else if (!entry.url) {
+      entry.url = url;
+    }
+  }
+
+  const results = [];
+  for (const item of byMediaId.values()) {
+    const finalUrl = item.url || item.previewUrl;
+    if (!finalUrl) continue;
+    results.push({
+      id: item.id,
+      title: item.title,
+      url: finalUrl,
+      previewUrl: item.previewUrl || finalUrl
+    });
+    if (results.length >= 24) break;
+  }
+  return results;
+}
+
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -201,10 +287,10 @@ module.exports = async function apiHandler(req, res) {
       const hostName = String(body.username || 'Admin').slice(0, 40);
       const customWebhookUrl = typeof body.customWebhookUrl === 'string' ? body.customWebhookUrl.trim() : '';
 
-      const targetWebhook = customWebhookUrl || process.env.DISCORD_WEBHOOK_URL;
-      if (!targetWebhook) {
-        return sendJson(res, 500, { error: 'DISCORD_WEBHOOK_URL non configuré dans les variables d’environnement Vercel.' });
+      if (!customWebhookUrl) {
+        return sendJson(res, 400, { error: 'Aucun webhook Discord configuré pour ce compte.' });
       }
+      const targetWebhook = customWebhookUrl;
 
       const domain = process.env.PUBLIC_DOMAIN || 'wordcloud.sroff.dev';
       const joinUrl = `https://${domain}/join/${code}`;
@@ -326,6 +412,45 @@ module.exports = async function apiHandler(req, res) {
     } catch (err) {
       return sendJson(res, 500, { error: err.message });
     }
+  }
+
+  // 5. GET /api/gifs?q=...
+  if (req.method === 'GET' && (pathname === '/api/gifs' || pathname.endsWith('/gifs'))) {
+    try {
+      const q = parsedUrl.searchParams.get('q') || '';
+      const gifs = await searchTenorGifs(q);
+      return sendJson(res, 200, { ok: true, gifs });
+    } catch (err) {
+      return sendJson(res, 502, { error: err.message || 'Impossible de charger les GIFs.' });
+    }
+  }
+
+  // 6. GET /api/gif-proxy?url=... (proxy CORS-safe pour l'export GIF)
+  if (req.method === 'GET' && (pathname === '/api/gif-proxy' || pathname.endsWith('/gif-proxy'))) {
+    const target = parsedUrl.searchParams.get('url') || '';
+    let parsedTarget;
+    try {
+      parsedTarget = new URL(target);
+    } catch (e) {
+      return sendJson(res, 400, { error: 'URL invalide.' });
+    }
+    if (!/^https:$/.test(parsedTarget.protocol) || !/^media[0-9]*\.tenor\.com$/i.test(parsedTarget.hostname)) {
+      return sendJson(res, 403, { error: 'Domaine non autorisé.' });
+    }
+    return https.get(parsedTarget.toString(), (proxyRes) => {
+      if (proxyRes.statusCode < 200 || proxyRes.statusCode >= 300) {
+        proxyRes.resume();
+        return sendJson(res, 502, { error: `HTTP ${proxyRes.statusCode}` });
+      }
+      res.writeHead(200, {
+        'Content-Type': proxyRes.headers['content-type'] || 'image/gif',
+        'Cache-Control': 'public, max-age=86400',
+        'Access-Control-Allow-Origin': '*'
+      });
+      proxyRes.pipe(res);
+    }).on('error', (err) => {
+      sendJson(res, 502, { error: err.message });
+    });
   }
 
   // Fallback statique si la requête n'est pas une route /api/

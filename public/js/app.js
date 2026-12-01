@@ -104,6 +104,7 @@ const state = {
   presenceDocRef: null,
   countdownInterval: null,
   pendingImageData: null,
+  imageChunkCache: new Map(),
   placedItems: []
 };
 
@@ -123,10 +124,17 @@ const logoutBtn = document.getElementById('logout-btn');
 
 const loginModal = document.getElementById('login-modal');
 const closeLoginModal = document.getElementById('close-login-modal');
+const tabAuthLogin = document.getElementById('tab-auth-login');
+const tabAuthRegister = document.getElementById('tab-auth-register');
 const loginForm = document.getElementById('login-form');
 const loginUsernameInput = document.getElementById('login-username');
 const loginPasswordInput = document.getElementById('login-password');
 const loginSubmitBtn = document.getElementById('login-submit-btn');
+const registerForm = document.getElementById('register-form');
+const registerUsernameInput = document.getElementById('register-username');
+const registerPasswordInput = document.getElementById('register-password');
+const registerPasswordConfirmInput = document.getElementById('register-password-confirm');
+const registerSubmitBtn = document.getElementById('register-submit-btn');
 
 // Modal Paramètres du compte
 const changePasswordModal = document.getElementById('change-password-modal');
@@ -201,6 +209,7 @@ const liveTimerBox = document.getElementById('live-timer-box');
 const liveTimerText = document.getElementById('live-timer-text');
 const endTimerNowBtn = document.getElementById('end-timer-now-btn');
 const exportPngBtn = document.getElementById('export-png-btn');
+const exportGifBtn = document.getElementById('export-gif-btn');
 const exportPdfBtn = document.getElementById('export-pdf-btn');
 
 const cloudStage = document.getElementById('cloud-stage');
@@ -217,6 +226,21 @@ const partActiveState = document.getElementById('part-active-state');
 const partEndedState = document.getElementById('part-ended-state');
 const participantSubmitForm = document.getElementById('participant-submit-form');
 const partWordInput = document.getElementById('part-word-input');
+const partCharCount = document.getElementById('part-char-count');
+const emojiPickerBtn = document.getElementById('emoji-picker-btn');
+const emojiPickerPopover = document.getElementById('emoji-picker-popover');
+const emojiSearchInput = document.getElementById('emoji-search-input');
+const emojiCategoryTabs = document.getElementById('emoji-category-tabs');
+const emojiGrid = document.getElementById('emoji-grid');
+const gifPickerBtn = document.getElementById('gif-picker-btn');
+const gifPickerModal = document.getElementById('gif-picker-modal');
+const closeGifModal = document.getElementById('close-gif-modal');
+const gifSearchInput = document.getElementById('gif-search-input');
+const gifQuickTags = document.getElementById('gif-quick-tags');
+const gifResultsGrid = document.getElementById('gif-results-grid');
+const imageLightboxModal = document.getElementById('image-lightbox-modal');
+const closeImageLightbox = document.getElementById('close-image-lightbox');
+const lightboxImg = document.getElementById('lightbox-img');
 const partImageInput = document.getElementById('part-image-input');
 const partUploadPlaceholder = document.getElementById('part-upload-placeholder');
 const partImagePreview = document.getElementById('part-image-preview');
@@ -259,28 +283,68 @@ function switchActiveView(targetView) {
 }
 
 // ==================== AUTHENTIFICATION & SESSION SÉCURISÉE ====================
+const PSEUDO_ALLOWED_REGEX = /^[a-zA-Z0-9_\-\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u00FFœŒ]+$/;
+
+function isValidPseudo(raw) {
+  const trimmed = String(raw || '').trim();
+  return trimmed.length >= 2 && trimmed.length <= 24 && PSEUDO_ALLOWED_REGEX.test(trimmed);
+}
+
+async function sha256Hex(text) {
+  const bytes = new TextEncoder().encode(text);
+  const hashBuf = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(hashBuf)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
 function getLoggedAccountFromStorage() {
   try {
     const saved = localStorage.getItem('wc_logged_user');
-    if (saved && ALLOWED_USERNAMES.has(saved)) {
-      return saved;
+    if (saved && isValidPseudo(saved)) {
+      return saved.toLowerCase();
     }
   } catch (e) {}
   return null;
 }
 
+function getLoggedDisplayNameFromStorage() {
+  try {
+    const saved = localStorage.getItem('wc_logged_display');
+    if (saved && isValidPseudo(saved)) return saved;
+  } catch (e) {}
+  return null;
+}
+
 state.username = getLoggedAccountFromStorage();
+state.displayName = getLoggedDisplayNameFromStorage() || state.username;
 
 function updateAuthUI() {
-  const isLogged = Boolean(state.username && ALLOWED_USERNAMES.has(state.username));
+  const isLogged = Boolean(state.username);
   openLoginModalBtn.classList.toggle('hidden', isLogged);
   loggedInControls.classList.toggle('hidden', !isLogged);
   if (isLogged) {
-    loggedUserPill.textContent = state.username;
+    loggedUserPill.textContent = state.displayName || state.username;
   }
 }
 
+function switchAuthTab(mode) {
+  const isLogin = mode === 'login';
+  if (tabAuthLogin) tabAuthLogin.classList.toggle('active', isLogin);
+  if (tabAuthRegister) tabAuthRegister.classList.toggle('active', !isLogin);
+  if (loginForm) loginForm.classList.toggle('hidden', !isLogin);
+  if (registerForm) registerForm.classList.toggle('hidden', isLogin);
+}
+
+if (tabAuthLogin) tabAuthLogin.addEventListener('click', () => {
+  switchAuthTab('login');
+  loginUsernameInput.focus();
+});
+if (tabAuthRegister) tabAuthRegister.addEventListener('click', () => {
+  switchAuthTab('register');
+  if (registerUsernameInput) registerUsernameInput.focus();
+});
+
 openLoginModalBtn.addEventListener('click', () => {
+  switchAuthTab('login');
   loginModal.classList.remove('hidden');
   loginUsernameInput.focus();
 });
@@ -410,7 +474,7 @@ changePasswordModal.addEventListener('click', (e) => {
 
 changePasswordForm.addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (!state.username || !ALLOWED_USERNAMES.has(state.username)) return;
+  if (!state.username) return;
 
   const newPass = newPasswordInput.value;
   const confirmPass = confirmPasswordInput.value;
@@ -426,6 +490,7 @@ changePasswordForm.addEventListener('submit', async (e) => {
 
   savePasswordBtn.disabled = true;
   try {
+    const passwordHash = await sha256Hex(newPass);
     try {
       localStorage.setItem(`wc_custom_pwd_${state.username}`, newPass);
     } catch (e) {}
@@ -433,6 +498,7 @@ changePasswordForm.addEventListener('submit', async (e) => {
     await setDoc(doc(db, 'accounts', state.username), {
       username: state.username,
       password: newPass,
+      passwordHash,
       updatedAt: Date.now()
     }, { merge: true });
     closeChangePasswordPopup();
@@ -447,7 +513,7 @@ changePasswordForm.addEventListener('submit', async (e) => {
 
 changeWebhookForm.addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (!state.username || !ALLOWED_USERNAMES.has(state.username)) return;
+  if (!state.username) return;
 
   const rawUrl = customWebhookInput.value.trim();
   if (rawUrl && !/^https:\/\/(ptb\.|canary\.)?discord(app)?\.com\/api\/webhooks\/\d+\/[A-Za-z0-9_-]+/.test(rawUrl)) {
@@ -471,7 +537,7 @@ changeWebhookForm.addEventListener('submit', async (e) => {
       updatedAt: Date.now()
     }, { merge: true });
     closeChangePasswordPopup();
-    showToast(rawUrl ? 'Webhook Discord du compte mis à jour !' : 'Webhook Discord remis par défaut.');
+    showToast(rawUrl ? 'Webhook Discord du compte mis à jour !' : 'Aucun webhook Discord configuré.');
   } catch (err) {
     closeChangePasswordPopup();
     showToast('Webhook Discord mis à jour.');
@@ -492,74 +558,173 @@ resetWebhookBtn.addEventListener('click', async () => {
       updatedAt: Date.now()
     }, { merge: true });
   } catch (e) {}
-  showToast('Webhook remis par défaut.');
+  showToast('Webhook Discord supprimé.');
 });
 
 loginForm.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const username = loginUsernameInput.value.trim().toLowerCase();
+  const rawPseudo = loginUsernameInput.value.trim();
+  const username = rawPseudo.toLowerCase();
   const password = loginPasswordInput.value;
 
-  if (!ALLOWED_USERNAMES.has(username)) {
+  if (!username || !password) {
     showToast('Identifiant ou mot de passe incorrect.', true);
     return;
   }
 
   loginSubmitBtn.disabled = true;
   try {
-    const customPwd = await getCustomFirestorePassword(username);
-    let hasCustomFirestorePassword = false;
-    if (customPwd !== null) {
-      if (password !== customPwd) {
-        showToast('Identifiant ou mot de passe incorrect.', true);
+    if (ALLOWED_USERNAMES.has(username)) {
+      const customPwd = await getCustomFirestorePassword(username);
+      let hasCustomFirestorePassword = false;
+      if (customPwd !== null) {
+        if (password !== customPwd) {
+          showToast('Identifiant ou mot de passe incorrect.', true);
+          return;
+        }
+        hasCustomFirestorePassword = true;
+      }
+
+      const verifyRes = await fetch('/api/auth/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password, hasCustomFirestorePassword })
+      });
+      const verifyData = await verifyRes.json();
+      if (!verifyRes.ok) {
+        showToast(verifyData.error || 'Identifiant ou mot de passe incorrect.', true);
         return;
       }
-      hasCustomFirestorePassword = true;
-    }
 
-    // Vérification via le serveur (/api/auth/verify lit .env sans jamais exposer les mots de passe au client)
-    const verifyRes = await fetch('/api/auth/verify', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password, hasCustomFirestorePassword })
-    });
-    const verifyData = await verifyRes.json();
-    if (!verifyRes.ok) {
-      showToast(verifyData.error || 'Identifiant ou mot de passe incorrect.', true);
+      try {
+        const cred = await signInWithEmailAndPassword(auth, verifyData.firebaseEmail, verifyData.firebasePass);
+        state.firebaseUid = cred.user.uid;
+      } catch (firebaseErr) {
+        try {
+          const cred = await createUserWithEmailAndPassword(auth, verifyData.firebaseEmail, verifyData.firebasePass);
+          state.firebaseUid = cred.user.uid;
+        } catch (createErr) {
+          try {
+            const anon = await signInAnonymously(auth);
+            state.firebaseUid = anon.user.uid;
+          } catch (anonErr) {
+            state.firebaseUid = `local_${username}`;
+          }
+        }
+      }
+
+      state.username = username;
+      state.displayName = rawPseudo;
+      localStorage.setItem('wc_logged_user', username);
+      localStorage.setItem('wc_logged_display', rawPseudo);
+      loginPasswordInput.value = '';
+      loginModal.classList.add('hidden');
+      updateAuthUI();
+      showToast(`Connecté (${state.displayName})`);
       return;
     }
 
-    try {
-      const cred = await signInWithEmailAndPassword(auth, verifyData.firebaseEmail, verifyData.firebasePass);
-      state.firebaseUid = cred.user.uid;
-    } catch (firebaseErr) {
-      try {
-        const cred = await createUserWithEmailAndPassword(auth, verifyData.firebaseEmail, verifyData.firebasePass);
-        state.firebaseUid = cred.user.uid;
-      } catch (createErr) {
-        try {
-          const anon = await signInAnonymously(auth);
-          state.firebaseUid = anon.user.uid;
-        } catch (anonErr) {
-          state.firebaseUid = `local_${username}`;
-        }
-      }
+    // Compte créé par un utilisateur dans Firestore
+    await ensureFirebaseAuthSession();
+    const accSnap = await getDoc(doc(db, 'accounts', username));
+    if (!accSnap.exists()) {
+      showToast('Pseudo ou mot de passe incorrect.', true);
+      return;
+    }
+
+    const accData = accSnap.data();
+    const inputHash = await sha256Hex(password);
+    const validHash = accData.passwordHash && accData.passwordHash === inputHash;
+    const validPlain = typeof accData.password === 'string' && accData.password === password;
+    if (!validHash && !validPlain) {
+      showToast('Pseudo ou mot de passe incorrect.', true);
+      return;
     }
 
     state.username = username;
+    state.displayName = accData.displayName || rawPseudo;
     localStorage.setItem('wc_logged_user', username);
+    localStorage.setItem('wc_logged_display', state.displayName);
     loginPasswordInput.value = '';
     loginModal.classList.add('hidden');
     updateAuthUI();
-    showToast(`Connecté (${username})`);
+    showToast(`Connecté (${state.displayName})`);
+  } catch (err) {
+    showToast('Erreur lors de la connexion.', true);
   } finally {
     loginSubmitBtn.disabled = false;
   }
 });
 
+if (registerForm) {
+  registerForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const rawPseudo = registerUsernameInput.value.trim();
+    const usernameLower = rawPseudo.toLowerCase();
+    const password = registerPasswordInput.value;
+    const confirmPassword = registerPasswordConfirmInput.value;
+
+    if (!isValidPseudo(rawPseudo)) {
+      showToast('Pseudo invalide (2 à 24 caractères : lettres avec accents, chiffres, - et _ uniquement).', true);
+      return;
+    }
+    if (password.length < 4) {
+      showToast('Le mot de passe doit contenir au moins 4 caractères.', true);
+      return;
+    }
+    if (password !== confirmPassword) {
+      showToast('Les deux mots de passe ne correspondent pas.', true);
+      return;
+    }
+    if (ALLOWED_USERNAMES.has(usernameLower)) {
+      showToast('Ce pseudo est déjà utilisé.', true);
+      return;
+    }
+
+    registerSubmitBtn.disabled = true;
+    try {
+      const userObj = await ensureFirebaseAuthSession();
+      const accRef = doc(db, 'accounts', usernameLower);
+      const existingSnap = await getDoc(accRef);
+      if (existingSnap.exists()) {
+        showToast('Ce pseudo est déjà pris. Choisissez-en un autre.', true);
+        return;
+      }
+
+      const passwordHash = await sha256Hex(password);
+      await setDoc(accRef, {
+        username: usernameLower,
+        displayName: rawPseudo,
+        passwordHash,
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+      });
+
+      state.username = usernameLower;
+      state.displayName = rawPseudo;
+      state.firebaseUid = (userObj && userObj.uid) || `local_${usernameLower}`;
+      localStorage.setItem('wc_logged_user', usernameLower);
+      localStorage.setItem('wc_logged_display', rawPseudo);
+
+      registerUsernameInput.value = '';
+      registerPasswordInput.value = '';
+      registerPasswordConfirmInput.value = '';
+      loginModal.classList.add('hidden');
+      updateAuthUI();
+      showToast(`Compte créé ! Bienvenue ${rawPseudo}`);
+    } catch (err) {
+      showToast('Erreur lors de la création du compte : ' + (err.message || 'échec'), true);
+    } finally {
+      registerSubmitBtn.disabled = false;
+    }
+  });
+}
+
 logoutBtn.addEventListener('click', async () => {
   localStorage.removeItem('wc_logged_user');
+  localStorage.removeItem('wc_logged_display');
   state.username = null;
+  state.displayName = null;
   state.firebaseUid = null;
   createModal.classList.add('hidden');
   historyModal.classList.add('hidden');
@@ -578,7 +743,7 @@ async function deleteEntireRoomFromFirestore(code) {
   if (!code) return;
   const upper = code.toUpperCase();
   try {
-    for (const sub of ['words', 'images', 'participants']) {
+    for (const sub of ['words', 'images', 'imageChunks', 'participants']) {
       const subSnap = await getDocs(collection(db, 'rooms', upper, sub));
       const deletions = [];
       subSnap.forEach(subDoc => deletions.push(deleteDoc(subDoc.ref)));
@@ -836,7 +1001,7 @@ joinCodeInput.addEventListener('input', () => {
 
 createRoomForm.addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (!state.username || !ALLOWED_USERNAMES.has(state.username)) {
+  if (!state.username) {
     showToast('Connectez-vous pour créer une room.', true);
     updateAuthUI();
     return;
@@ -1002,11 +1167,32 @@ async function enterRoom(code, pushHistory = false, isJoinRoute = false) {
       });
 
       const imagesCol = collection(db, 'rooms', upperCode, 'images');
-      state.unsubImages = onSnapshot(imagesCol, (qSnap) => {
-        const list = [];
-        qSnap.forEach(d => list.push({ id: d.id, ...d.data() }));
-        list.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
-        state.imagesList = list;
+      state.unsubImages = onSnapshot(imagesCol, async (qSnap) => {
+        const rawList = [];
+        qSnap.forEach(d => rawList.push({ id: d.id, ...d.data() }));
+        rawList.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+
+        const resolvedList = await Promise.all(rawList.map(async (item) => {
+          if (item.dataUrl || !item.chunkCount) return item;
+          if (state.imageChunkCache.has(item.id)) {
+            return { ...item, dataUrl: state.imageChunkCache.get(item.id) };
+          }
+          try {
+            const chunkDocs = await Promise.all(
+              Array.from({ length: item.chunkCount }, (_, idx) =>
+                getDoc(doc(db, 'rooms', upperCode, 'imageChunks', `${item.id}_${idx}`))
+              )
+            );
+            const assembled = chunkDocs.map(cd => (cd.exists() ? cd.data().data || '' : '')).join('');
+            if (assembled) {
+              state.imageChunkCache.set(item.id, assembled);
+              return { ...item, dataUrl: assembled };
+            }
+          } catch (e) {}
+          return item;
+        }));
+
+        state.imagesList = resolvedList.filter(item => Boolean(item.dataUrl));
         if (state.room && state.room.status !== 'lobby') {
           renderCloud();
         }
@@ -1142,6 +1328,7 @@ function updateTimersAndButtons() {
     const isEnded = room.status === 'ended';
     endTimerNowBtn.classList.toggle('hidden', isEnded);
     exportPngBtn.disabled = !isEnded;
+    if (exportGifBtn) exportGifBtn.disabled = !isEnded;
     exportPdfBtn.disabled = !isEnded;
   } else {
     if (room.status === 'lobby') {
@@ -1177,6 +1364,10 @@ sendDiscordBtn.addEventListener('click', async () => {
   sendDiscordBtn.disabled = true;
   try {
     const customWebhookUrl = await getAccountCustomInviteWebhook(state.username);
+    if (!customWebhookUrl) {
+      showToast('Aucun webhook Discord configuré. Ajoutez-en un dans les paramètres de votre compte.', true);
+      return;
+    }
     const res = await fetch('/api/discord/invite', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1312,17 +1503,32 @@ feedbackForm.addEventListener('submit', async (e) => {
 });
 
 // ==================== PARTICIPANT : ENVOI VERS FIRESTORE ====================
+const MAX_WORD_CHARS = 128;
+const MAX_MEDIA_BYTES = 10 * 1024 * 1024; // 10 Mo
+const FIRESTORE_SAFE_DATA_LEN = 750 * 1024;
+const FIRESTORE_CHUNK_LEN = 700 * 1024;
+
+function updatePartCharCount() {
+  if (!partCharCount) return;
+  const len = partWordInput.value.length;
+  partCharCount.textContent = `${len} / ${MAX_WORD_CHARS}`;
+  partCharCount.classList.toggle('near-limit', len >= 105 && len < MAX_WORD_CHARS);
+  partCharCount.classList.toggle('at-limit', len >= MAX_WORD_CHARS);
+}
+
+partWordInput.addEventListener('input', updatePartCharCount);
+
 function processImageFile(file) {
   return new Promise((resolve, reject) => {
+    if (file.size > MAX_MEDIA_BYTES) {
+      reject(new Error('Le fichier dépasse 10 Mo. Choisissez une image ou un GIF plus léger.'));
+      return;
+    }
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Impossible de lire le fichier image.'));
     reader.onload = () => {
       const dataUrl = reader.result;
-      if (file.type === 'image/gif' || dataUrl.length < 650 * 1024) {
-        if (dataUrl.length > 950 * 1024) {
-          reject(new Error('Ce GIF dépasse 1 Mo. Choisissez un GIF plus léger.'));
-          return;
-        }
+      if (file.type === 'image/gif' || dataUrl.length < FIRESTORE_SAFE_DATA_LEN) {
         resolve(dataUrl);
         return;
       }
@@ -1388,6 +1594,378 @@ partRemoveImgBtn.addEventListener('click', (e) => {
   clearParticipantImage();
 });
 
+function setPendingImagePreview(src) {
+  state.pendingImageData = src;
+  partPreviewImg.src = src;
+  partUploadPlaceholder.classList.add('hidden');
+  partImagePreview.classList.remove('hidden');
+}
+
+// ==================== EMOJI PICKER ====================
+const EMOJI_CATEGORIES = [
+  {
+    id: 'faces',
+    icon: '😊',
+    label: 'Visages',
+    items: [
+      ['😀', 'sourire content'], ['😃', 'sourire joie'], ['😄', 'rire'], ['😁', 'dents sourire'],
+      ['😆', 'mdr rire'], ['😅', 'sueur rire'], ['🤣', 'ptdr lol'], ['😂', 'larmes rire'],
+      ['🙂', 'sourire leger'], ['🙃', 'envers'], ['😉', 'clin oeil'], ['😊', 'timide'],
+      ['😇', 'ange'], ['🥰', 'amour coeurs'], ['😍', 'yeux coeur'], ['🤩', 'etoiles star'],
+      ['😘', 'bisou'], ['😗', 'bisou'], ['😋', 'miam'], ['😛', 'langue'],
+      ['😜', 'clin langue'], ['🤪', 'fou'], ['😝', 'langue'], ['🤑', 'argent'],
+      ['🤗', 'calin'], ['🤭', 'oups'], ['🤫', 'chut'], ['🤔', 'reflechir'],
+      ['🤐', 'bouche cousue'], ['🤨', 'suspicion'], ['😐', 'neutre'], ['😑', 'blase'],
+      ['😶', 'muet'], ['😏', 'malin'], ['😒', 'bof'], ['🙄', 'yeux ciel'],
+      ['😬', 'malaise'], ['🤥', 'menteur'], ['😌', 'soulage'], ['😔', 'triste'],
+      ['😪', 'fatigue'], ['🤤', 'bave'], ['😴', 'dodo'], ['😷', 'masque'],
+      ['🤒', 'malade'], ['🤕', 'blesse'], ['🤢', 'degout'], ['🤮', 'vomi'],
+      ['🥵', 'chaud'], ['🥶', 'froid'], ['🥴', 'etourdi'], ['😵', 'ko'],
+      ['🤯', 'explosion tete'], ['🤠', 'cowboy'], ['🥳', 'fete'], ['😎', 'cool lunettes'],
+      ['🤓', 'nerd'], ['🧐', 'monocle'], ['😕', 'confus'], ['😟', 'inquiet'],
+      ['🙁', 'triste'], ['😮', 'surpris'], ['😯', 'etonne'], ['😲', 'choc'],
+      ['😳', 'gene rouge'], ['🥺', 'suppliant'], ['😦', 'choc'], ['😨', 'peur'],
+      ['😰', 'anxieux'], ['😥', 'triste'], ['😢', 'pleurer'], ['😭', 'sanglot'],
+      ['😱', 'cri peur'], ['😖', 'frustre'], ['😣', 'effort'], ['😞', 'decu'],
+      ['😓', 'sueur'], ['😩', 'epuise'], ['😫', 'fatigue'], ['🥱', 'bailler'],
+      ['😤', 'enerve'], ['😡', 'colere rouge'], ['😠', 'fache'], ['🤬', 'juron'],
+      ['😈', 'diable'], ['👿', 'diable'], ['💀', 'crane mort'], ['☠️', 'pirate'],
+      ['💩', 'caca'], ['🤡', 'clown'], ['👻', 'fantome'], ['👽', 'alien'], ['🤖', 'robot']
+    ]
+  },
+  {
+    id: 'gestures',
+    icon: '👍',
+    label: 'Gestes',
+    items: [
+      ['👍', 'pouce haut ok'], ['👎', 'pouce bas'], ['👌', 'ok parfait'], ['✌️', 'victoire paix'],
+      ['🤞', 'croiser doigts'], ['🤟', 'amour'], ['🤘', 'rock'], ['🤙', 'shaka'],
+      ['👈', 'gauche'], ['👉', 'droite'], ['👆', 'haut'], ['👇', 'bas'],
+      ['☝️', 'un doigt'], ['👋', 'coucou salut'], ['🤚', 'main'], ['🖐️', 'main'],
+      ['✋', 'stop'], ['🖖', 'vulcain'], ['👏', 'bravo applaudir'], ['🙌', 'joie mains'],
+      ['👐', 'mains'], ['🤲', 'mains'], ['🤝', 'accord poignée'], ['🙏', 'merci priere'],
+      ['✍️', 'ecrire'], ['💅', 'ongles'], ['💪', 'force muscle'], ['🦾', 'bras robot'],
+      ['👀', 'yeux regarder'], ['🧠', 'cerveau'], ['🫶', 'coeur mains']
+    ]
+  },
+  {
+    id: 'hearts',
+    icon: '❤️',
+    label: 'Cœurs & Symboles',
+    items: [
+      ['❤️', 'coeur rouge'], ['🧡', 'coeur orange'], ['💛', 'coeur jaune'], ['💚', 'coeur vert'],
+      ['💙', 'coeur bleu'], ['💜', 'coeur violet'], ['🖤', 'coeur noir'], ['🤍', 'coeur blanc'],
+      ['🤎', 'coeur marron'], ['💔', 'coeur brise'], ['❤️‍🔥', 'coeur feu'], ['💕', 'coeurs'],
+      ['💞', 'coeurs'], ['💓', 'coeur'], ['💗', 'coeur'], ['💖', 'coeur etoile'],
+      ['💘', 'cupidon'], ['💝', 'cadeau coeur'], ['✨', 'etincelles'], ['⭐', 'etoile'],
+      ['🌟', 'etoile brillante'], ['💫', 'etoile'], ['🔥', 'feu flamme'], ['💥', 'boom explosion'],
+      ['💯', 'cent parfait'], ['💢', 'colere'], ['💤', 'sommeil'], ['💬', 'bulle'],
+      ['✅', 'valide check'], ['❌', 'croix non'], ['⚠️', 'attention'], ['❓', 'question'],
+      ['❗', 'exclamation'], ['🎵', 'musique'], ['🎶', 'notes musique']
+    ]
+  },
+  {
+    id: 'party',
+    icon: '🎉',
+    label: 'Fête & Objets',
+    items: [
+      ['🎉', 'fete confettis'], ['🎊', 'confettis'], ['🎈', 'ballon'], ['🎂', 'gateau anniversaire'],
+      ['🎁', 'cadeau'], ['🏆', 'trophee coupe'], ['🥇', 'medaille or'], ['🥈', 'argent'],
+      ['🥉', 'bronze'], ['⚽', 'foot'], ['🏀', 'basket'], ['🎮', 'jeu video manette'],
+      ['🎲', 'de'], ['🎯', 'cible'], ['🚀', 'fusee'], ['✈️', 'avion'],
+      ['🚗', 'voiture'], ['💻', 'ordinateur pc'], ['📱', 'telephone'], ['📸', 'photo'],
+      ['🎬', 'cinema'], ['🎤', 'micro'], ['🎧', 'casque'], ['💡', 'idee ampoule'],
+      ['🔑', 'cle'], ['🔒', 'cadenas'], ['💎', 'diamant'], ['👑', 'couronne roi']
+    ]
+  },
+  {
+    id: 'nature',
+    icon: '🐶',
+    label: 'Nature & Animaux',
+    items: [
+      ['🐶', 'chien'], ['🐱', 'chat'], ['🐭', 'souris'], ['🐹', 'hamster'],
+      ['🐰', 'lapin'], ['🦊', 'renard'], ['🐻', 'ours'], ['🐼', 'panda'],
+      ['🐨', 'koala'], ['🐯', 'tigre'], ['🦁', 'lion'], ['🐮', 'vache'],
+      ['🐷', 'cochon'], ['🐸', 'grenouille'], ['🐵', 'singe'], ['🐔', 'poule'],
+      ['🐧', 'pingouin'], ['🦆', 'canard'], ['🦉', 'hibou'], ['🦄', 'licorne'],
+      ['🐝', 'abeille'], ['🦋', 'papillon'], ['🐢', 'tortue'], ['🐙', 'poulpe'],
+      ['🦈', 'requin'], ['🐳', 'baleine'], ['🌸', 'fleur'], ['🌹', 'rose'],
+      ['🌻', 'tournesol'], ['🌴', 'palmier'], ['🌈', 'arc en ciel'], ['☀️', 'soleil'],
+      ['🌙', 'lune'], ['⚡', 'eclair'], ['❄️', 'neige'], ['🌊', 'vague']
+    ]
+  },
+  {
+    id: 'food',
+    icon: '🍕',
+    label: 'Nourriture',
+    items: [
+      ['🍕', 'pizza'], ['🍔', 'burger'], ['🍟', 'frites'], ['🌭', 'hotdog'],
+      ['🌮', 'taco'], ['🌯', 'burrito'], ['🍣', 'sushi'], ['🍜', 'ramen'],
+      ['🍝', 'pates'], ['🥐', 'croissant'], ['🥖', 'baguette pain'], ['🧀', 'fromage'],
+      ['🍗', 'poulet'], ['🥩', 'steak'], ['🍎', 'pomme'], ['🍌', 'banane'],
+      ['🍓', 'fraise'], ['🍉', 'pasteque'], ['🍇', 'raisin'], ['🥑', 'avocat'],
+      ['🍩', 'donut'], ['🍪', 'cookie'], ['🍫', 'chocolat'], ['🍦', 'glace'],
+      ['🍿', 'popcorn'], ['☕', 'cafe'], ['🍵', 'the'], ['🍺', 'biere'],
+      ['🥂', 'champagne'], ['🍷', 'vin'], ['🧋', 'bubble tea']
+    ]
+  }
+];
+
+let activeEmojiCat = EMOJI_CATEGORIES[0].id;
+
+function renderEmojiTabs() {
+  if (!emojiCategoryTabs) return;
+  emojiCategoryTabs.innerHTML = '';
+  for (const cat of EMOJI_CATEGORIES) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'emoji-cat-btn' + (cat.id === activeEmojiCat ? ' active' : '');
+    btn.textContent = cat.icon;
+    btn.title = cat.label;
+    btn.addEventListener('click', () => {
+      activeEmojiCat = cat.id;
+      if (emojiSearchInput) emojiSearchInput.value = '';
+      renderEmojiTabs();
+      renderEmojiGrid();
+    });
+    emojiCategoryTabs.appendChild(btn);
+  }
+}
+
+function renderEmojiGrid() {
+  if (!emojiGrid) return;
+  const q = (emojiSearchInput ? emojiSearchInput.value : '').trim().toLowerCase();
+  emojiGrid.innerHTML = '';
+
+  let list = [];
+  if (q) {
+    for (const cat of EMOJI_CATEGORIES) {
+      for (const [char, keywords] of cat.items) {
+        if (keywords.includes(q) || char.includes(q)) {
+          list.push(char);
+        }
+      }
+    }
+  } else {
+    const current = EMOJI_CATEGORIES.find(c => c.id === activeEmojiCat) || EMOJI_CATEGORIES[0];
+    list = current.items.map(([char]) => char);
+  }
+
+  if (list.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'emoji-empty-msg';
+    empty.textContent = 'Aucun emoji trouvé';
+    emojiGrid.appendChild(empty);
+    return;
+  }
+
+  for (const emojiChar of list) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'emoji-item-btn';
+    btn.textContent = emojiChar;
+    btn.addEventListener('click', () => insertEmojiIntoWordInput(emojiChar));
+    emojiGrid.appendChild(btn);
+  }
+}
+
+function insertEmojiIntoWordInput(emojiChar) {
+  const val = partWordInput.value;
+  const start = partWordInput.selectionStart ?? val.length;
+  const end = partWordInput.selectionEnd ?? val.length;
+  const nextVal = val.slice(0, start) + emojiChar + val.slice(end);
+  if (nextVal.length > MAX_WORD_CHARS) {
+    showToast(`Limite de ${MAX_WORD_CHARS} caractères atteinte.`, true);
+    return;
+  }
+  partWordInput.value = nextVal;
+  const newPos = start + emojiChar.length;
+  partWordInput.focus();
+  try {
+    partWordInput.setSelectionRange(newPos, newPos);
+  } catch (e) {}
+  updatePartCharCount();
+}
+
+function closeEmojiPopover() {
+  if (!emojiPickerPopover) return;
+  emojiPickerPopover.classList.add('hidden');
+  if (emojiPickerBtn) emojiPickerBtn.setAttribute('aria-expanded', 'false');
+}
+
+if (emojiPickerBtn && emojiPickerPopover) {
+  renderEmojiTabs();
+  renderEmojiGrid();
+
+  emojiPickerBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isHidden = emojiPickerPopover.classList.contains('hidden');
+    if (isHidden) {
+      emojiPickerPopover.classList.remove('hidden');
+      emojiPickerBtn.setAttribute('aria-expanded', 'true');
+      renderEmojiTabs();
+      renderEmojiGrid();
+      if (emojiSearchInput) emojiSearchInput.focus();
+    } else {
+      closeEmojiPopover();
+    }
+  });
+
+  if (emojiSearchInput) {
+    emojiSearchInput.addEventListener('input', renderEmojiGrid);
+  }
+
+  emojiPickerPopover.addEventListener('click', (e) => e.stopPropagation());
+
+  document.addEventListener('click', (e) => {
+    if (!emojiPickerPopover.classList.contains('hidden') &&
+        !emojiPickerPopover.contains(e.target) &&
+        e.target !== emojiPickerBtn) {
+      closeEmojiPopover();
+    }
+  });
+}
+
+// ==================== GIF PICKER (STYLE DISCORD) ====================
+let gifSearchDebounce = null;
+let gifFetchSeq = 0;
+
+async function fetchAndRenderGifs(queryText = '') {
+  if (!gifResultsGrid) return;
+  const seq = ++gifFetchSeq;
+  gifResultsGrid.innerHTML = Array.from({ length: 6 }, () => '<div class="gif-skeleton-card"></div>').join('');
+
+  try {
+    const res = await fetch(`/api/gifs?q=${encodeURIComponent(queryText.trim())}`);
+    const data = await res.json();
+    if (seq !== gifFetchSeq) return;
+
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Erreur lors de la recherche de GIFs.');
+    }
+
+    const gifs = Array.isArray(data.gifs) ? data.gifs : [];
+    if (gifs.length === 0) {
+      gifResultsGrid.innerHTML = '<p class="gif-status-msg">Aucun GIF trouvé pour cette recherche.</p>';
+      return;
+    }
+
+    gifResultsGrid.innerHTML = '';
+    for (const gif of gifs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'gif-item-btn';
+      btn.title = gif.title || 'GIF';
+
+      const img = document.createElement('img');
+      img.src = gif.previewUrl || gif.url;
+      img.alt = gif.title || 'GIF';
+      img.loading = 'lazy';
+      btn.appendChild(img);
+
+      btn.addEventListener('click', () => {
+        setPendingImagePreview(gif.url);
+        closeGifPickerModal();
+      });
+
+      gifResultsGrid.appendChild(btn);
+    }
+  } catch (err) {
+    if (seq !== gifFetchSeq) return;
+    gifResultsGrid.innerHTML = `<p class="gif-status-msg">${err.message || 'Impossible de charger les GIFs.'}</p>`;
+  }
+}
+
+function openGifPickerModal() {
+  if (!gifPickerModal) return;
+  closeEmojiPopover();
+  gifPickerModal.classList.remove('hidden');
+  if (gifPickerBtn) gifPickerBtn.setAttribute('aria-expanded', 'true');
+  if (gifSearchInput) {
+    gifSearchInput.value = '';
+    gifSearchInput.focus();
+  }
+  if (gifQuickTags) {
+    gifQuickTags.querySelectorAll('.gif-tag-chip').forEach((chip, idx) => {
+      chip.classList.toggle('active', idx === 0);
+    });
+  }
+  fetchAndRenderGifs('');
+}
+
+function closeGifPickerModal() {
+  if (!gifPickerModal) return;
+  gifPickerModal.classList.add('hidden');
+  if (gifPickerBtn) gifPickerBtn.setAttribute('aria-expanded', 'false');
+}
+
+if (gifPickerBtn && gifPickerModal) {
+  gifPickerBtn.addEventListener('click', openGifPickerModal);
+  if (closeGifModal) closeGifModal.addEventListener('click', closeGifPickerModal);
+  gifPickerModal.addEventListener('click', (e) => {
+    if (e.target === gifPickerModal) closeGifPickerModal();
+  });
+
+  if (gifSearchInput) {
+    gifSearchInput.addEventListener('input', () => {
+      clearTimeout(gifSearchDebounce);
+      const q = gifSearchInput.value;
+      if (gifQuickTags) {
+        gifQuickTags.querySelectorAll('.gif-tag-chip').forEach(chip => {
+          chip.classList.toggle('active', (chip.dataset.query || '') === q.trim().toLowerCase());
+        });
+      }
+      gifSearchDebounce = setTimeout(() => {
+        fetchAndRenderGifs(q);
+      }, 320);
+    });
+  }
+
+  if (gifQuickTags) {
+    gifQuickTags.addEventListener('click', (e) => {
+      const chip = e.target.closest('.gif-tag-chip');
+      if (!chip) return;
+      const q = chip.dataset.query || '';
+      gifQuickTags.querySelectorAll('.gif-tag-chip').forEach(c => c.classList.remove('active'));
+      chip.classList.add('active');
+      if (gifSearchInput) gifSearchInput.value = q;
+      fetchAndRenderGifs(q);
+    });
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      closeEmojiPopover();
+      if (!gifPickerModal.classList.contains('hidden')) {
+        closeGifPickerModal();
+      }
+      if (imageLightboxModal && !imageLightboxModal.classList.contains('hidden')) {
+        closeLightboxModal();
+      }
+    }
+  });
+}
+
+// ==================== LIGHTBOX IMAGE (CRÉATEUR) ====================
+function openImageLightbox(src) {
+  if (!imageLightboxModal || !lightboxImg || !src) return;
+  lightboxImg.src = src;
+  imageLightboxModal.classList.remove('hidden');
+}
+
+function closeLightboxModal() {
+  if (!imageLightboxModal || !lightboxImg) return;
+  imageLightboxModal.classList.add('hidden');
+  lightboxImg.src = '';
+}
+
+if (closeImageLightbox && imageLightboxModal) {
+  closeImageLightbox.addEventListener('click', closeLightboxModal);
+  imageLightboxModal.addEventListener('click', (e) => {
+    if (e.target === imageLightboxModal) closeLightboxModal();
+  });
+}
+
 function wordToDocId(normalizedText) {
   let hash = 2166136261;
   for (let i = 0; i < normalizedText.length; i++) {
@@ -1407,7 +1985,7 @@ participantSubmitForm.addEventListener('submit', async (e) => {
     return;
   }
 
-  const rawText = partWordInput.value.trim().replace(/\s+/g, ' ');
+  const rawText = partWordInput.value.trim().replace(/\s+/g, ' ').slice(0, MAX_WORD_CHARS);
   const imageData = state.pendingImageData;
 
   if (!rawText && !imageData) {
@@ -1441,15 +2019,38 @@ participantSubmitForm.addEventListener('submit', async (e) => {
 
     if (imageData) {
       const imagesCol = collection(db, 'rooms', state.currentCode, 'images');
-      await addDoc(imagesCol, {
-        dataUrl: imageData,
-        count: 1,
-        createdAt: Date.now()
-      });
+      if (imageData.length <= FIRESTORE_SAFE_DATA_LEN) {
+        await addDoc(imagesCol, {
+          dataUrl: imageData,
+          count: 1,
+          createdAt: Date.now()
+        });
+      } else {
+        const chunks = [];
+        for (let i = 0; i < imageData.length; i += FIRESTORE_CHUNK_LEN) {
+          chunks.push(imageData.slice(i, i + FIRESTORE_CHUNK_LEN));
+        }
+        const imgDocRef = await addDoc(imagesCol, {
+          chunkCount: chunks.length,
+          count: 1,
+          createdAt: Date.now()
+        });
+        await Promise.all(
+          chunks.map((chunkData, idx) =>
+            setDoc(doc(db, 'rooms', state.currentCode, 'imageChunks', `${imgDocRef.id}_${idx}`), {
+              imageId: imgDocRef.id,
+              index: idx,
+              data: chunkData
+            })
+          )
+        );
+      }
     }
 
     partWordInput.value = '';
+    updatePartCharCount();
     clearParticipantImage();
+    closeEmojiPopover();
     partWordInput.focus();
     showToast('Envoyé !');
   } catch (err) {
@@ -1637,12 +2238,17 @@ function renderCloud() {
         el = document.createElement('div');
         el.className = 'cloud-image-item';
         el.dataset.itemId = item.id;
+        el.title = 'Cliquer pour agrandir';
         const img = document.createElement('img');
         img.src = item.dataUrl;
         img.alt = '';
         el.appendChild(img);
+        el.addEventListener('click', () => {
+          openImageLightbox(el.dataset.imgSrc || item.dataUrl);
+        });
         cloudCanvas.appendChild(el);
       }
+      el.dataset.imgSrc = item.dataUrl;
       el.style.left = `${item.x}px`;
       el.style.top = `${item.y}px`;
       el.style.width = `${item.w}px`;
@@ -1839,6 +2445,204 @@ exportPngBtn.addEventListener('click', async () => {
     URL.revokeObjectURL(url);
   }, 'image/png');
 });
+
+async function decodeMediaForGifExport(src) {
+  const isGifSource = /^data:image\/gif/i.test(src) || /\.gif(\?|$)/i.test(src);
+  if (isGifSource && typeof ImageDecoder !== 'undefined') {
+    try {
+      const fetchUrl = /^https?:\/\//i.test(src)
+        ? `/api/gif-proxy?url=${encodeURIComponent(src)}`
+        : src;
+      const resp = await fetch(fetchUrl);
+      if (!resp.ok) throw new Error('Fetch GIF failed');
+      const buf = await resp.arrayBuffer();
+      const decoder = new ImageDecoder({ data: buf, type: 'image/gif' });
+      await decoder.tracks.ready;
+      const track = decoder.tracks.selectedTrack;
+      const frameCount = Math.min(track ? track.frameCount : 1, 90);
+      const frames = [];
+      let totalDurationMs = 0;
+
+      for (let i = 0; i < frameCount; i++) {
+        const res = await decoder.decode({ frameIndex: i });
+        const vFrame = res.image;
+        const c = document.createElement('canvas');
+        c.width = vFrame.displayWidth || vFrame.codedWidth || 256;
+        c.height = vFrame.displayHeight || vFrame.codedHeight || 256;
+        const cCtx = c.getContext('2d');
+        cCtx.drawImage(vFrame, 0, 0, c.width, c.height);
+        const durMs = Math.max(20, Math.round((vFrame.duration || 100000) / 1000));
+        vFrame.close();
+        frames.push({ canvas: c, startMs: totalDurationMs, endMs: totalDurationMs + durMs });
+        totalDurationMs += durMs;
+      }
+      decoder.close();
+
+      if (frames.length > 0) {
+        return { frames, totalDurationMs: Math.max(100, totalDurationMs), isAnimated: frames.length > 1 };
+      }
+    } catch (e) {}
+  }
+
+  const staticSrc = /^https?:\/\//i.test(src)
+    ? `/api/gif-proxy?url=${encodeURIComponent(src)}`
+    : src;
+  const imgEl = await loadImage(staticSrc) || await loadImage(src);
+  if (!imgEl) return null;
+  return {
+    frames: [{ canvas: imgEl, startMs: 0, endMs: 1000 }],
+    totalDurationMs: 1000,
+    isAnimated: false
+  };
+}
+
+function pickMediaFrameAtTime(media, tMs) {
+  if (!media || !media.frames || media.frames.length === 0) return null;
+  if (!media.isAnimated || media.frames.length === 1) return media.frames[0].canvas;
+  const localT = tMs % media.totalDurationMs;
+  for (const f of media.frames) {
+    if (localT >= f.startMs && localT < f.endMs) return f.canvas;
+  }
+  return media.frames[media.frames.length - 1].canvas;
+}
+
+if (exportGifBtn) {
+  exportGifBtn.addEventListener('click', async () => {
+    if (!state.room || state.room.status !== 'ended') return;
+    const prevLabel = exportGifBtn.textContent;
+    exportGifBtn.disabled = true;
+    exportGifBtn.textContent = 'GIF...';
+
+    try {
+      const { GIFEncoder, quantize, applyPalette } = await import(
+        'https://cdn.jsdelivr.net/npm/gifenc@1.0.3/dist/gifenc.esm.js'
+      );
+
+      const outW = 1280;
+      const outH = 720;
+      const canvas = document.createElement('canvas');
+      canvas.width = outW;
+      canvas.height = outH;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+      const items = state.placedItems || [];
+      const stageW = (items[0] && items[0].stageW) || 1000;
+      const stageH = (items[0] && items[0].stageH) || 620;
+
+      const targetTop = 64;
+      const targetW = outW - 64;
+      const targetH = outH - 86;
+      const uniformScale = Math.min(targetW / stageW, targetH / stageH);
+      const offsetX = 32 + (targetW - stageW * uniformScale) / 2;
+      const offsetY = targetTop + (targetH - stageH * uniformScale) / 2;
+
+      const imageItems = items.filter(it => it.type === 'image');
+      const wordItems = items.filter(it => it.type === 'word');
+
+      const decodedMediaList = await Promise.all(
+        imageItems.map(async (item) => ({
+          item,
+          media: await decodeMediaForGifExport(item.dataUrl)
+        }))
+      );
+
+      let hasAnimated = false;
+      let maxAnimDuration = 0;
+      for (const entry of decodedMediaList) {
+        if (entry.media && entry.media.isAnimated) {
+          hasAnimated = true;
+          maxAnimDuration = Math.max(maxAnimDuration, entry.media.totalDurationMs);
+        }
+      }
+
+      const frameDelayMs = 80;
+      const totalExportMs = hasAnimated ? Math.min(4000, Math.max(1000, maxAnimDuration)) : frameDelayMs;
+      const frameCount = hasAnimated ? Math.max(2, Math.round(totalExportMs / frameDelayMs)) : 1;
+
+      const titleLabel = state.room && state.room.name
+        ? `${state.room.name} (${state.currentCode})`
+        : `Session ${state.currentCode}`;
+
+      const gif = GIFEncoder();
+
+      for (let fIdx = 0; fIdx < frameCount; fIdx++) {
+        const tMs = fIdx * frameDelayMs;
+
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, outW, outH);
+
+        ctx.fillStyle = '#64748b';
+        ctx.font = '600 16px Inter, -apple-system, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText(`WordCloud — ${titleLabel}`, 32, 22);
+
+        ctx.strokeStyle = '#e2e8f0';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(32, 50);
+        ctx.lineTo(outW - 32, 50);
+        ctx.stroke();
+
+        for (const { item, media } of decodedMediaList) {
+          const frameDrawable = pickMediaFrameAtTime(media, tMs);
+          if (!frameDrawable) continue;
+          const cx = offsetX + item.x * uniformScale;
+          const cy = offsetY + item.y * uniformScale;
+          const drawW = item.w * uniformScale;
+          const drawH = item.h * uniformScale;
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.roundRect(cx - drawW / 2, cy - drawH / 2, drawW, drawH, 8);
+          ctx.clip();
+          ctx.drawImage(frameDrawable, cx - drawW / 2, cy - drawH / 2, drawW, drawH);
+          ctx.restore();
+        }
+
+        for (const item of wordItems) {
+          const cx = offsetX + item.x * uniformScale;
+          const cy = offsetY + item.y * uniformScale;
+          const scaledFont = Math.round(item.fontSize * uniformScale);
+
+          ctx.save();
+          ctx.font = `700 ${scaledFont}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+          ctx.fillStyle = item.color;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(item.text, cx, cy);
+          ctx.restore();
+        }
+
+        const { data } = ctx.getImageData(0, 0, outW, outH);
+        const palette = quantize(data, 256);
+        const index = applyPalette(data, palette);
+        gif.writeFrame(index, outW, outH, { palette, delay: frameDelayMs });
+
+        if (fIdx % 4 === 0) {
+          await new Promise(r => setTimeout(r, 0));
+        }
+      }
+
+      gif.finish();
+      const blob = new Blob([gif.bytes()], { type: 'image/gif' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = getSafeExportFilename('gif');
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast('Export GIF téléchargé !');
+    } catch (err) {
+      showToast('Erreur export GIF : ' + (err.message || 'échec'), true);
+    } finally {
+      exportGifBtn.textContent = prevLabel;
+      exportGifBtn.disabled = !(state.room && state.room.status === 'ended');
+    }
+  });
+}
 
 exportPdfBtn.addEventListener('click', async () => {
   if (!state.room || state.room.status !== 'ended') return;

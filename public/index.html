@@ -173,6 +173,9 @@
           <button type="button" id="export-png-btn" class="btn btn-export btn-sm" disabled title="Disponible une fois le timer terminé">
             PNG
           </button>
+          <button type="button" id="export-gif-btn" class="btn btn-export btn-sm" disabled title="Disponible une fois le timer terminé">
+            GIF
+          </button>
           <button type="button" id="export-pdf-btn" class="btn btn-export btn-sm" disabled title="Disponible une fois le timer terminé">
             PDF
           </button>
@@ -222,19 +225,45 @@
         <p class="join-subtitle">Le nuage de mots s'affiche en direct sur l'écran de l'animateur.</p>
 
         <form id="participant-submit-form" class="form-stack">
-          <div class="field-block">
-            <label for="part-word-input">Mot ou phrase</label>
-            <input
-              type="text"
-              id="part-word-input"
-              placeholder="Écrivez un mot ou une phrase..."
-              maxlength="80"
-              autocomplete="off"
-            />
+          <div class="field-block field-word-block">
+            <div class="field-label-row">
+              <label for="part-word-input">Mot ou phrase</label>
+              <span id="part-char-count" class="char-count">0 / 128</span>
+            </div>
+            <div class="input-with-actions">
+              <input
+                type="text"
+                id="part-word-input"
+                placeholder="Écrivez un mot ou une phrase..."
+                maxlength="128"
+                autocomplete="off"
+              />
+              <button type="button" id="emoji-picker-btn" class="btn-input-action" title="Ajouter un emoji" aria-label="Ajouter un emoji" aria-expanded="false">
+                😊
+              </button>
+              <button type="button" id="gif-picker-btn" class="btn-input-action btn-gif-action" title="Rechercher un GIF" aria-label="Rechercher un GIF" aria-expanded="false">
+                GIF
+              </button>
+            </div>
+
+            <!-- Menu Emoji -->
+            <div id="emoji-picker-popover" class="emoji-popover hidden" role="dialog" aria-label="Sélecteur d'emojis">
+              <div class="emoji-popover-header">
+                <input
+                  type="text"
+                  id="emoji-search-input"
+                  class="emoji-search-input"
+                  placeholder="Rechercher un emoji..."
+                  autocomplete="off"
+                />
+              </div>
+              <div id="emoji-category-tabs" class="emoji-category-tabs"></div>
+              <div id="emoji-grid" class="emoji-grid"></div>
+            </div>
           </div>
 
           <div class="field-block">
-            <label>Image ou GIF (optionnel)</label>
+            <label>Image ou GIF (optionnel, max 10 Mo)</label>
             <label for="part-image-input" class="upload-dropzone">
               <input
                 type="file"
@@ -243,7 +272,7 @@
                 hidden
               />
               <div id="part-upload-placeholder" class="upload-placeholder">
-                <span>Ajouter une image ou un GIF</span>
+                <span>Ajouter une image ou un GIF (max 10 Mo)</span>
               </div>
               <div id="part-image-preview" class="image-preview hidden">
                 <img id="part-preview-img" src="" alt="Aperçu" />
@@ -267,20 +296,29 @@
     </div>
   </main>
 
-  <!-- ==================== MODAL 1 : LOGIN ==================== -->
+  <!-- ==================== MODAL 1 : LOGIN / CRÉER UN COMPTE ==================== -->
   <div id="login-modal" class="modal-overlay hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
       <button type="button" id="close-login-modal" class="modal-close" aria-label="Fermer">&times;</button>
-      <h3>Connexion Animateur</h3>
-      <p class="modal-desc">Connectez-vous pour créer et gérer vos rooms.</p>
+      <h3>Compte Animateur</h3>
+      <p class="modal-desc">Connectez-vous ou créez un compte pour gérer vos rooms.</p>
+
+      <div class="feedback-category-grid account-tabs-grid">
+        <button type="button" id="tab-auth-login" class="category-chip active">
+          Connexion
+        </button>
+        <button type="button" id="tab-auth-register" class="category-chip">
+          Créer un compte
+        </button>
+      </div>
 
       <form id="login-form" class="form-stack">
         <div class="field-block">
-          <label for="login-username">Identifiant</label>
+          <label for="login-username">Pseudo</label>
           <input
             type="text"
             id="login-username"
-            placeholder="Nom d'utilisateur"
+            placeholder="Votre pseudo"
             autocomplete="username"
             required
           />
@@ -297,6 +335,47 @@
         </div>
         <button type="submit" id="login-submit-btn" class="btn btn-primary btn-block">
           Se connecter
+        </button>
+      </form>
+
+      <form id="register-form" class="form-stack hidden">
+        <div class="field-block">
+          <label for="register-username">Pseudo</label>
+          <input
+            type="text"
+            id="register-username"
+            placeholder="Ex: Léo_42"
+            minlength="2"
+            maxlength="24"
+            autocomplete="username"
+            required
+          />
+          <span class="field-hint">Caractères autorisés : lettres (a-z, A-Z, accents é è à ü...), chiffres (0-9), - et _</span>
+        </div>
+        <div class="field-block">
+          <label for="register-password">Mot de passe</label>
+          <input
+            type="password"
+            id="register-password"
+            placeholder="••••••••"
+            minlength="4"
+            autocomplete="new-password"
+            required
+          />
+        </div>
+        <div class="field-block">
+          <label for="register-password-confirm">Confirmer le mot de passe</label>
+          <input
+            type="password"
+            id="register-password-confirm"
+            placeholder="••••••••"
+            minlength="4"
+            autocomplete="new-password"
+            required
+          />
+        </div>
+        <button type="submit" id="register-submit-btn" class="btn btn-primary btn-block">
+          Créer mon compte
         </button>
       </form>
     </div>
@@ -519,13 +598,62 @@
             placeholder="https://discord.com/api/webhooks/..."
             autocomplete="off"
           />
-          <span class="field-hint">Laissez vide pour utiliser le webhook Discord par défaut.</span>
+          <span class="field-hint">Laissez vide pour ne configurer aucun webhook Discord.</span>
         </div>
         <div class="modal-actions-row">
-          <button type="button" id="reset-webhook-btn" class="btn btn-outline btn-block">Par défaut</button>
+          <button type="button" id="reset-webhook-btn" class="btn btn-outline btn-block">Effacer</button>
           <button type="submit" id="save-webhook-btn" class="btn btn-primary btn-block">Enregistrer</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 9 : SÉLECTEUR DE GIF (STYLE DISCORD) ==================== -->
+  <div id="gif-picker-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-label="Rechercher un GIF">
+    <div class="modal-card gif-picker-card">
+      <div class="gif-picker-header">
+        <div class="gif-search-wrap">
+          <svg class="gif-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <circle cx="11" cy="11" r="8"></circle>
+            <path d="m21 21-4.35-4.35" stroke-linecap="round"></path>
+          </svg>
+          <input
+            type="text"
+            id="gif-search-input"
+            class="gif-search-input"
+            placeholder="Rechercher sur Tenor..."
+            autocomplete="off"
+          />
+        </div>
+        <button type="button" id="close-gif-modal" class="gif-modal-close" aria-label="Fermer">&times;</button>
+      </div>
+
+      <div id="gif-quick-tags" class="gif-quick-tags">
+        <button type="button" class="gif-tag-chip active" data-query="">Tendances</button>
+        <button type="button" class="gif-tag-chip" data-query="haha">Haha</button>
+        <button type="button" class="gif-tag-chip" data-query="bravo">Bravo</button>
+        <button type="button" class="gif-tag-chip" data-query="merci">Merci</button>
+        <button type="button" class="gif-tag-chip" data-query="choc">Choc</button>
+        <button type="button" class="gif-tag-chip" data-query="danse">Danse</button>
+        <button type="button" class="gif-tag-chip" data-query="chat">Chat</button>
+        <button type="button" class="gif-tag-chip" data-query="gg">GG</button>
+      </div>
+
+      <div id="gif-results-grid" class="gif-results-grid">
+        <p class="gif-status-msg">Chargement des GIFs...</p>
+      </div>
+
+      <div class="gif-picker-footer">
+        <span>Propulsé par Tenor</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 10 : AGRANDISSEMENT IMAGE (CRÉATEUR) ==================== -->
+  <div id="image-lightbox-modal" class="modal-overlay image-lightbox-overlay hidden" role="dialog" aria-modal="true" aria-label="Aperçu de l'image">
+    <button type="button" id="close-image-lightbox" class="lightbox-close-btn" aria-label="Fermer">&times;</button>
+    <div class="lightbox-content">
+      <img id="lightbox-img" src="" alt="Image agrandie" />
     </div>
   </div>
 
